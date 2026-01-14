@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Minecraft Clone - Fixed Collision</title>
+    <style>
+        body { margin: 0; overflow: hidden; }
+        #ui {
+            position: fixed;
+            top: 10px; left: 10px;
+            color: white;
+            font-family: monospace;
+            background: rgba(0,0,0,0.6);
+            padding: 10px;
+            pointer-events: none;
+        }
+        #crosshair {
+            position: fixed;
+            top: 50%; left: 50%;
+            width: 20px; height: 20px;
+            border: 2px solid white;
+            transform: translate(-50%, -50%);
+            border-radius: 50%;
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    WASD: Di chuyển | Space: Nhảy<br>
+    Chuột trái: Phá block | Chuột phải: Đặt block<br>
+    Phím 1-6: Chọn loại block
+</div>
+<div id="crosshair"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.155.0/build/three.min.js"></script>
+<script>
+/* ===== KHỞI TẠO SCENE ===== */
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1));
+const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+sun.position.set(50, 100, 50);
+scene.add(sun);
+
+/* ===== KHỐI VẬT THỂ ===== */
+const geo = new THREE.BoxGeometry(1, 1, 1);
+const mats = {
+    grass: new THREE.MeshLambertMaterial({ color: 0x3cb043 }),
+    dirt: new THREE.MeshLambertMaterial({ color: 0x8b4513 }),
+    stone: new THREE.MeshLambertMaterial({ color: 0x888888 }),
+    sand: new THREE.MeshLambertMaterial({ color: 0xEED38A }),
+    wood: new THREE.MeshLambertMaterial({ color: 0xa0522d }),
+    leaf: new THREE.MeshLambertMaterial({ color: 0x2e8b57 })
+};
+
+let blocks = [];
+let currentMaterial = "grass";
+
+function addBlock(x, y, z, type) {
+    const b = new THREE.Mesh(geo, mats[type]);
+    b.position.set(x, y, z);
+    scene.add(b);
+    blocks.push(b);
+    return b;
+}
+
+/* ===== TẠO ĐỊA HÌNH ===== */
+const size = 20; // Giảm size để tránh lag khi kiểm tra va chạm đơn giản
+for (let x = -size; x < size; x++) {
+    for (let z = -size; z < size; z++) {
+        let h = Math.floor(Math.sin(x * 0.15) * 2 + Math.cos(z * 0.15) * 2);
+        for (let y = -2; y <= h; y++) {
+            addBlock(x, y, z, y == h ? "grass" : "dirt");
+        }
+        if (Math.random() < 0.02) makeTree(x, h + 1, z);
+    }
+}
+
+function makeTree(x, y, z) {
+    for (let i = 0; i < 4; i++) addBlock(x, y + i, z, "wood");
+    for (let dx = -2; dx <= 2; dx++)
+        for (let dz = -2; dz <= 2; dz++)
+            for (let dy = 3; dy <= 5; dy++)
+                if (Math.abs(dx) + Math.abs(dz) < 4)
+                    addBlock(x + dx, y + dy, z + dz, "leaf");
+}
+
+/* ===== NGƯỜI CHƠI & ĐIỀU KHIỂN ===== */
+const player = {
+    pos: new THREE.Vector3(0, 10, 0),
+    vel: new THREE.Vector3(),
+    size: { x: 0.3, y: 0.8, z: 0.3 }, // Kích thước va chạm
+    onGround: false
+};
+
+let yaw = 0, pitch = 0;
+const keys = {};
+
+onkeydown = e => {
+    keys[e.key.toLowerCase()] = true;
+    if ("123456".includes(e.key)) currentMaterial = Object.keys(mats)[e.key - 1];
+};
+onkeyup = e => keys[e.key.toLowerCase()] = false;
+
+onclick = () => document.body.requestPointerLock();
+onmousemove = e => {
+    if (document.pointerLockElement) {
+        yaw -= e.movementX * 0.002;
+        pitch -= e.movementY * 0.002;
+        pitch = Math.max(-1.5, Math.min(1.5, pitch));
+    }
+};
+
+/* ===== HỆ THỐNG VA CHẠM ===== */
+function checkCollision(pos) {
+    for (const b of blocks) {
+        if (
+            Math.abs(pos.x - b.position.x) < player.size.x + 0.5 &&
+            Math.abs(pos.y - b.position.y) < player.size.y + 0.5 &&
+            Math.abs(pos.z - b.position.z) < player.size.z + 0.5
+        ) return true;
+    }
+    return false;
+}
+
+/* ===== TƯƠNG TÁC: PHÁ & ĐẶT BLOCK ===== */
+const raycaster = new THREE.Raycaster();
+onmousedown = e => {
+    if (!document.pointerLockElement) return;
+    
+    raycaster.setFromCamera({ x: 0, y: 0 }, camera);
+    const intersects = raycaster.intersectObjects(blocks);
+    
+    if (intersects.length > 0) {
+        const hit = intersects[0];
+        
+        if (e.button == 0) { // Chuột trái: Phá
+            scene.remove(hit.object);
+            blocks = blocks.filter(b => b !== hit.object);
+        } 
+        else if (e.button == 2) { // Chuột phải: Đặt
+            const p = hit.object.position.clone().add(hit.face.normal);
+            
+            // LOGIC SỬA LỖI: Kiểm tra nếu block mới đè lên người chơi
+            const distToPlayerX = Math.abs(p.x - player.pos.x);
+            const distToPlayerY = Math.abs(p.y - player.pos.y);
+            const distToPlayerZ = Math.abs(p.z - player.pos.z);
+
+            if (distToPlayerX < 0.8 && distToPlayerZ < 0.8 && distToPlayerY < 1.4) {
+                // Đẩy người chơi lên trên block vừa đặt
+                player.pos.y = p.y + 1.4; 
+                player.vel.y = 0;
+            }
+            
+            addBlock(p.x, p.y, p.z, currentMaterial);
+        }
+    }
+};
+oncontextmenu = e => e.preventDefault();
+
+/* ===== VÒNG LẶP GAME ===== */
+function animate() {
+    requestAnimationFrame(animate);
+
+    // Xoay Camera
+    camera.rotation.order = "YXZ";
+    camera.rotation.y = yaw;
+    camera.rotation.x = pitch;
+
+    // Di chuyển
+    let dir = new THREE.Vector3();
+    camera.getWorldDirection(dir);
+    dir.y = 0; 
+    dir.normalize();
+    let right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0));
+
+    let speed = 0.1;
+    let moveVec = new THREE.Vector3();
+    if (keys.w) moveVec.add(dir);
+    if (keys.s) moveVec.add(dir.clone().negate());
+    if (keys.a) moveVec.add(right.clone().negate());
+    if (keys.d) moveVec.add(right);
+    
+    if (moveVec.length() > 0) {
+        moveVec.normalize().multiplyScalar(speed);
+        let nextX = player.pos.clone(); nextX.x += moveVec.x;
+        if (!checkCollision(nextX)) player.pos.x = nextX.x;
+        
+        let nextZ = player.pos.clone(); nextZ.z += moveVec.z;
+        if (!checkCollision(nextZ)) player.pos.z = nextZ.z;
+    }
+
+    // Trọng lực & Nhảy
+    player.vel.y -= 0.01; 
+    if (keys[" "] && player.onGround) {
+        player.vel.y = 0.2;
+        player.onGround = false;
+    }
+
+    player.pos.y += player.vel.y;
+    if (checkCollision(player.pos)) {
+        if (player.vel.y < 0) player.onGround = true;
+        player.pos.y -= player.vel.y;
+        player.vel.y = 0;
+    } else {
+        player.onGround = false;
+    }
+
+    // Cập nhật vị trí Camera
+    camera.position.set(player.pos.x, player.pos.y + 0.6, player.pos.z);
+
+    renderer.render(scene, camera);
+}
+
+// Xử lý khi resize cửa sổ
+window.onresize = () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+};
+
+animate();
+</script>
+</body>
+</html>
